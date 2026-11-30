@@ -12,11 +12,16 @@
 ;;                                    KrunDisplayInfoBuilder display)  ; both void*
 ;;   krun_gpu_device_new(uint32_t virgl_flags, KrunDisplayBackend backend)
 ;;     -> KrunGpuDevice (void*, to device-manager-add)
-;; The backend struct is 64 bytes: u64 features | void* create_userdata |
-;; void* create | vtable[5] (destroy, disable_scanout, configure_scanout,
-;; alloc_frame, present_frame). Callbacks return int32 (0 ok, negative
-;; KRUN_DISPLAY_ERR_*). They run on the GPU worker thread and must not block
-;; long; we only memcpy and swap a ratom, like the reference gtk_display.
+;; The backend struct is 96 bytes on libkrun >= the DMABUF commit (d3dc2a7):
+;; u64 features | void* create_userdata | create fn | union vtable
+;; {basic_framebuffer: destroy, disable_scanout, configure_scanout, alloc_frame,
+;;  present_frame, import_dmabuf, unref_dmabuf, configure_scanout_dmabuf,
+;;  present_dmabuf}. We only set BASIC_FRAMEBUFFER, so the four DMABUF slots
+;; stay NULL; we still allocate the full 96 bytes so the struct is valid against
+;; both the pre-DMABUF 64-byte ABI and the post-DMABUF 96-byte ABI. Callbacks
+;; return int32 (0 ok, negative KRUN_DISPLAY_ERR_*). They run on the GPU worker
+;; thread and must not block long; we only memcpy and swap a ratom, like the
+;; reference gtk_display.
 (ns jolt.libkrun.display
   (:require [jolt.ffi :as ffi]))
 
@@ -39,6 +44,13 @@
 ;; KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
 (def ^:private feature-basic-framebuffer 1)
 
+;; virglrenderer flags (libkrun 1.x compat), selected by :virgl-flags.
+;; 128 = NO_VIRGL: expose no VIRGL/VIRGL2 capsets, so the guest uses the pure
+;; 2D dumb-buffer scanout (configure_scanout/alloc_frame/present_frame) that
+;; this backend implements. The reference gui_vm full-virgl set is 835
+;; (USE_EGL|THREAD_SYNC|VENUS|USE_ASYNC_FENCE_CB|RENDER_SERVER).
+(def ^:private virgl-no-virgl 128)
+
 ;; KRUN_DISPLAY_FORMAT_* (32bpp UNORM) -> jolt.framebuffer format keyword.
 (def ^:private format-kws
   {1   :b8g8r8a8
@@ -50,7 +62,10 @@
    121 :a8b8g8r8
    134 :r8g8b8x8})
 
-;; ---- the backend vtable (64 bytes) ----------------------------------------
+;; ---- the backend vtable (96 bytes) ----------------------------------------
+;; Layout is the post-DMABUF krun_display_backend: the first five vtable slots
+;; are the basic-framebuffer methods we implement; the four DMABUF slots are
+;; present in the ABI but left NULL (we never set FEATURE_DMABUF_CONSUMER).
 (def ^:private backend-layout
   (ffi/layout [:struct [[:features :uint64]
                         [:create-userdata :pointer]
@@ -59,7 +74,11 @@
                         [:disable-scanout :pointer]
                         [:configure-scanout :pointer]
                         [:alloc-frame :pointer]
-                        [:present-frame :pointer]]]))
+                        [:present-frame :pointer]
+                        [:import-dmabuf :pointer]
+                        [:unref-dmabuf :pointer]
+                        [:configure-scanout-dmabuf :pointer]
+                        [:present-dmabuf :pointer]]]))
 
 ;; Live state for the current boot. One display backend per process (vmm_run
 ;; is blocking), so a single global atom is enough; the token is written into
@@ -139,8 +158,9 @@
   "Build a virtio-gpu device backed by these display callbacks. Returns a
   KrunGpuDevice handle to hand to krun_device_manager_add. opts:
     :width  :height   scanout size (default 1280x720)
-    :virgl-flags      virglrenderer flags (default 0 = 2D-only scanout; the
-                      reference gui_vm uses 835 for USE_EGL|VENUS|RENDER_SERVER|
+    :virgl-flags      virglrenderer flags (default 128 = NO_VIRGL, the pure
+                      2D-only dumb-buffer scanout path this backend implements;
+                      the reference gui_vm uses 835 for USE_EGL|VENUS|RENDER_SERVER|
                       THREAD_SYNC|USE_ASYNC_FENCE_CB)
     :sink             (fn [frame]) called on present_frame; must not block long
                       (copy the frame, swap a ratom, write a file)
@@ -148,11 +168,11 @@
     :shm-mib          GPU shared-memory window in MiB (default 64; libkrun's
                       own default of 8192 overflows small VMs)"
   [{:keys [width height virgl-flags sink refresh-rate shm-mib]
-    :or {width 1280 height 720 virgl-flags 0 shm-mib 64}}]
+    :or {width 1280 height 720 virgl-flags virgl-no-virgl shm-mib 64}}]
   (when-not sink
     (throw (ex-info "gpu-device needs a :sink fn" {})))
   (let [err (ffi/alloc 8)
-        backend (ffi/alloc 64)
+        backend (ffi/alloc 96)
         _ (ffi/write-field backend backend-layout :features feature-basic-framebuffer)
         _ (ffi/write-field backend backend-layout :create-userdata ffi/null)
         _ (ffi/write-field backend backend-layout :create create-cb)
@@ -162,7 +182,7 @@
         _ (ffi/write-field backend backend-layout :alloc-frame alloc-cb)
         _ (ffi/write-field backend backend-layout :present-frame present-cb)
         _ (reset! active {:sink sink :scanouts {} :token nil})
-        backend-handle (display-backend-new backend 64 err)]
+        backend-handle (display-backend-new backend 96 err)]
     (when (ffi/null? backend-handle)
       (throw (ex-info "krun_display_backend_new failed"
                       {:error (ffi/read err :pointer)})))
