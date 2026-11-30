@@ -2,7 +2,7 @@
  ;; by-value struct arguments, which arrived after jolt 0.8.0's ffi/write
  ;; argument order. Declare the floor so an older runtime refuses rather than
  ;; writing to the wrong place or miscompiling the structs.
- :jolt/min-version "0.8.28"
+ :jolt/min-version "0.8.32"
 
  :paths ["src"]
 

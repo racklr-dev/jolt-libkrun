@@ -29,15 +29,15 @@ jobs:
           install: curl tar unzip
       - name: Install jolt (unix)
         if: runner.os != 'Windows'
-        run: curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version 0.8.28
+        run: curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash -s -- --version 0.8.32
       - name: Install jolt (windows)
         if: runner.os == 'Windows'
         run: |
           ws_msys="$(cygpath -u "$GITHUB_WORKSPACE")"
           cd "$ws_msys"
-          curl -sL -o jolt.zip https://github.com/jolt-lang/jolt/releases/download/v0.8.28/jolt-v0.8.28-x86_64-windows.zip
+          curl -sL -o jolt.zip https://github.com/jolt-lang/jolt/releases/download/v0.8.32/jolt-v0.8.32-x86_64-windows.zip
           unzip -q jolt.zip
-          echo "$(cygpath -w "$ws_msys/jolt-v0.8.28-x86_64-windows")" >> "$GITHUB_PATH"
+          echo "$(cygpath -w "$ws_msys/jolt-v0.8.32-x86_64-windows")" >> "$GITHUB_PATH"
       - name: Test (unix)
         if: runner.os != 'Windows'
         run: |
@@ -47,7 +47,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           ws_msys="$(cygpath -u "$GITHUB_WORKSPACE")"
-          "$ws_msys/jolt-v0.8.28-x86_64-windows/jolt.exe" test
+          "$ws_msys/jolt-v0.8.32-x86_64-windows/jolt.exe" test
       # Boot tests need /dev/kvm (Linux) or Hypervisor.framework (macOS) plus a
       # libkrun 2.0 build; run those on a self-hosted runner:
       #   jolt run test/jolt/boot3_test.clj
