@@ -8,8 +8,8 @@ library tracks libkrun's version (2.0, matching libkrun 2.0).
 
 ## Requirements
 
-- [jolt](https://github.com/jolt-lang/jolt) 0.8.28+ (the library declares
-  `:jolt/min-version 0.8.28`)
+- [jolt](https://github.com/jolt-lang/jolt) 0.8.32+ (the library declares
+  `:jolt/min-version 0.8.32`)
 - libkrun 2.0 (`libkrun.so.2`) + libkrunfw (`libkrunfw.so.5`)
 - Linux: a writable `/dev/kvm` to boot; macOS: the hypervisor entitlement
 
@@ -71,7 +71,7 @@ build is required. Run jolt with `LD_LIBRARY_PATH=<libkrun>/target/release`.
 `/dev/root`); networking is a TAP net device the guest auto-DHCPs on. The
 guest command/env/cwd come from `/.krun_config.json` (OCI `args`/`env`/`cwd`)
 or a kernel cmdline `-- cmd`. `KrunStr`/`KrunBytes` are `{ptr,len}` structs
-passed by value — the reason for the 0.8.28 floor.
+passed by value — the reason for the 0.8.28+ floor.
 
 ## Status
 
