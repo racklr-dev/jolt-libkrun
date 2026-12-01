@@ -124,17 +124,23 @@
         ;; a later optimisation)
         1))))
 
-(defn- present-cb* [_instance scanout-id _frame-id _damage]
+(defn- present-cb* [_instance scanout-id _frame-id damage]
   (let [s (get-in @active [:scanouts scanout-id])]
     (cond
       (nil? s) err-invalid-scanout
       (nil? (:frame-ptr s)) err-invalid-param
       :else
       (let [bytes (ffi/read-array (:frame-ptr s) :uint8 (:frame-size s))
+            damage-rect (when-not (ffi/null? damage)
+                          {:x (ffi/read damage :uint32)
+                           :y (ffi/read damage :uint32 4)
+                           :w (ffi/read damage :uint32 8)
+                           :h (ffi/read damage :uint32 12)})
             frame {:width (:width s) :height (:height s)
                    :format (get format-kws (:format s) :x8r8g8b8)
                    :stride (* (:width s) 4)
-                   :bytes bytes}]
+                   :bytes bytes
+                   :damage damage-rect}]
         (ffi/free (:frame-ptr s))
         (swap! active assoc-in [:scanouts scanout-id :frame-ptr] nil)
         (when-let [sink (:sink @active)]

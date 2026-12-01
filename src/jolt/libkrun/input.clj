@@ -68,6 +68,9 @@
 (def ^:private touchscreen-name "libkrun Touchscreen")
 (def ^:private touchscreen-serial "KRUN-TOUCH")
 (def ^:private touchscreen-product 3)    ; reference TOUCHSCREEN_PRODUCT_ID 0x0003
+(def ^:private mouse-name "libkrun Mouse")
+(def ^:private mouse-serial "KRUN-MOUSE")
+(def ^:private mouse-product 2)          ; relative mouse (distinct from the touchscreen's 3)
 
 ;; touchscreen axes/buttons (input-event-codes.h)
 (def ^:const btn-touch 0x14a)            ; BTN_TOUCH (330)
@@ -75,9 +78,19 @@
 (def ^:const abs-y 1)                    ; ABS_Y
 (def ^:private input-prop-direct 1)      ; INPUT_PROP_DIRECT (bit 1)
 
+;; relative mouse axes/buttons (input-event-codes.h)
+(def ^:const ev-rel 2)                   ; EV_REL
+(def ^:const btn-left 0x110)             ; BTN_LEFT (272)
+(def ^:const btn-right 0x111)            ; BTN_RIGHT (273)
+(def ^:const btn-middle 0x112)           ; BTN_MIDDLE (274)
+(def ^:const rel-x 0)                    ; REL_X
+(def ^:const rel-y 1)                    ; REL_Y
+(def ^:const rel-wheel 8)                ; REL_WHEEL
+
 ;; device roles for the event-provider create callback
 (def ^:private role-keyboard 1)
 (def ^:private role-touchscreen 2)
+(def ^:private role-mouse 3)
 
 ;; Key codes the virtual keyboard reports (input-event-codes.h KEY_*), copied
 ;; from the reference gui_vm's SUPPORTED_KEYBOARD_KEYS.
@@ -129,6 +142,7 @@
 (defonce ^:private queues (atom {}))
 (defonce ^:private keyboard (atom {:efd nil :queue nil}))
 (defonce ^:private touchscreen (atom {:efd nil :queue nil}))
+(defonce ^:private mouse (atom {:efd nil :queue nil}))
 
 ;; ---- helpers --------------------------------------------------------------
 (defn- write-name! [dst max-len s]
@@ -175,9 +189,10 @@
         ud (ffi/alloc 4)]
     (ffi/write ud :int efd)
     (swap! queues assoc efd {:queue queue})
-    (if (= role role-touchscreen)
-      (reset! touchscreen {:efd efd :queue queue})
-      (reset! keyboard {:efd efd :queue queue}))
+    (case (long role)
+      1 (reset! keyboard {:efd efd :queue queue})
+      2 (reset! touchscreen {:efd efd :queue queue})
+      3 (reset! mouse {:efd efd :queue queue}))
     ud))
 
 ;; ---- config callbacks (shared create/destroy + per-device query) ----------
@@ -251,6 +266,37 @@
 (defn- touch-query-properties-cb* [_instance bitmap len]
   (write-bitmap! bitmap len [input-prop-direct]))
 
+;; relative mouse query callbacks (no instance state — a plain pointer)
+(defn- mouse-query-device-name-cb* [_instance dst max-len]
+  (write-name! dst max-len mouse-name))
+
+(defn- mouse-query-serial-name-cb* [_instance dst max-len]
+  (write-name! dst max-len mouse-serial))
+
+(defn- mouse-query-device-ids-cb* [_instance ids-ptr]
+  (ffi/write ids-ptr ids-layout {:bustype bus-virtual :vendor vendor-rh
+                                 :product mouse-product :version 1})
+  0)
+
+(defn- mouse-query-event-caps-cb* [_instance event-type bitmap len]
+  (case (long event-type)
+    1 (write-bitmap! bitmap len [btn-left btn-right btn-middle])  ; EV_KEY
+    3 (write-bitmap! bitmap len [abs-x abs-y])                    ; EV_ABS
+    0))                                                           ; others: none
+
+(defn- mouse-query-abs-info-cb* [instance abs-axis abs-info]
+  (when-not (ffi/null? instance)
+    (let [w (ffi/read instance :uint32)
+          h (ffi/read instance :uint32 4)]
+      (case (long abs-axis)
+        0 (ffi/write abs-info abs-info-layout {:min 0 :max w :fuzz 0 :flat 0 :res 0})
+        1 (ffi/write abs-info abs-info-layout {:min 0 :max h :fuzz 0 :flat 0 :res 0})
+        nil)))
+  0)
+
+(defn- mouse-query-properties-cb* [_instance bitmap len]
+  (write-bitmap! bitmap len []))   ; no INPUT_PROP_DIRECT — an absolute tablet pointer
+
 ;; ---- event-provider callbacks (shared; instance holds the eventfd) --------
 (defn- provider-create-cb* [instance-ptr userdata _reserved]
   ;; userdata is the eventfd (created at device build); mint a native instance
@@ -270,7 +316,8 @@
       (c-close efd)
       (swap! queues dissoc efd)
       (when (= efd (:efd @keyboard)) (reset! keyboard {:efd nil :queue nil}))
-      (when (= efd (:efd @touchscreen)) (reset! touchscreen {:efd nil :queue nil})))
+      (when (= efd (:efd @touchscreen)) (reset! touchscreen {:efd nil :queue nil}))
+      (when (= efd (:efd @mouse)) (reset! mouse {:efd nil :queue nil})))
     (ffi/free instance))
   0)
 
@@ -318,6 +365,18 @@
   (ffi/foreign-callable touch-query-abs-info-cb* [:pointer :uint8 :pointer] :int32 :collect-safe))
 (defonce ^:private touch-query-properties-cb
   (ffi/foreign-callable touch-query-properties-cb* [:pointer :pointer :size_t] :int32 :collect-safe))
+(defonce ^:private mouse-query-device-name-cb
+  (ffi/foreign-callable mouse-query-device-name-cb* [:pointer :pointer :size_t] :int32 :collect-safe))
+(defonce ^:private mouse-query-serial-name-cb
+  (ffi/foreign-callable mouse-query-serial-name-cb* [:pointer :pointer :size_t] :int32 :collect-safe))
+(defonce ^:private mouse-query-device-ids-cb
+  (ffi/foreign-callable mouse-query-device-ids-cb* [:pointer :pointer] :int32 :collect-safe))
+(defonce ^:private mouse-query-event-caps-cb
+  (ffi/foreign-callable mouse-query-event-caps-cb* [:pointer :uint8 :pointer :size_t] :int32 :collect-safe))
+(defonce ^:private mouse-query-abs-info-cb
+  (ffi/foreign-callable mouse-query-abs-info-cb* [:pointer :uint8 :pointer] :int32 :collect-safe))
+(defonce ^:private mouse-query-properties-cb
+  (ffi/foreign-callable mouse-query-properties-cb* [:pointer :pointer :size_t] :int32 :collect-safe))
 (defonce ^:private provider-create-cb
   (ffi/foreign-callable provider-create-cb* [:pointer :pointer :pointer] :int32 :collect-safe))
 (defonce ^:private provider-destroy-cb
@@ -390,6 +449,25 @@
                  (provider-state! role-touchscreen)
                  ud)))
 
+(defn mouse-device
+  "Build a virtio-input ABSOLUTE mouse (tablet) device (libkrun 2.0 native
+  input path) sized to a width x height frame. Reports BUS_VIRTUAL 'libkrun
+  Mouse' with BTN_LEFT/BTN_RIGHT/BTN_MIDDLE and ABS_X/ABS_Y (no
+  INPUT_PROP_DIRECT, so it's a tablet pointer not a touchscreen); feed it
+  send-mouse-event! (EV_KEY button + EV_ABS axes + SYN_REPORT)."
+  [width height]
+  (let [ud (ffi/alloc 8)]
+    (ffi/write ud :uint32 (long width))
+    (ffi/write ud :uint32 (long height) 4)
+    (make-device {:query-device-name mouse-query-device-name-cb
+                  :query-serial-name mouse-query-serial-name-cb
+                  :query-device-ids mouse-query-device-ids-cb
+                  :query-event-caps mouse-query-event-caps-cb
+                  :query-abs-info mouse-query-abs-info-cb
+                  :query-properties mouse-query-properties-cb}
+                 (provider-state! role-mouse)
+                 ud)))
+
 ;; ---- host-side event injection --------------------------------------------
 (defn- enqueue! [state ev]
   (let [{:keys [efd queue]} @state]
@@ -420,3 +498,11 @@
   sequence; this just delivers a raw event. Any host thread may call this."
   [ev]
   (enqueue! touchscreen ev))
+
+(defn send-mouse-event!
+  "Enqueue one Linux input event ({:type :code :value}) for the relative MOUSE
+  device. The caller composes the EV_KEY button press/release + EV_REL REL_X/
+  REL_Y + SYN_REPORT sequence; this just delivers a raw event. Any host thread
+  may call this."
+  [ev]
+  (enqueue! mouse ev))

@@ -124,13 +124,11 @@
                    opt map; :virgl-flags and :refresh-rate accepted too)
     :keyboard      true — attach a virtio-input keyboard (see
                    jolt.libkrun.input/keyboard-device; feed it send-key!)
-    :mouse         {:width :height} — attach a virtio-input absolute
-                   touchscreen (the mouse) sized to the frame (see
-                   jolt.libkrun.input/touchscreen-device; feed it
-                   send-touch-event!). Requires :display (defaults 1280x720)."
+    :mouse         true — attach a virtio-input RELATIVE mouse (see
+                   jolt.libkrun.input/mouse-device; feed it send-mouse-event!
+                   with EV_KEY button + EV_REL axes + SYN_REPORT)."
   [{:keys [rootfs cpus memory-mib mounts net-taps exec env cwd init-binary dhcp display keyboard? mouse]}]
-  (let [mouse-size (when mouse {:width (long (get mouse :width 1280))
-                                :height (long (get mouse :height 720))})err (ffi/alloc 8)
+  (let [err (ffi/alloc 8)
         _ (init-log 2 4 0 0 err)  ; stderr, Debug — guest console logs here
         slot (ffi/alloc 8)
         _ (ffi/write slot :pointer (vmm-builder-new))
@@ -167,7 +165,7 @@
         console-dev (ptr-or-throw! "krun_console_builder_build" (console-builder-build console-builder err))
         gpu-dev (when display (display/gpu-device display))
         keyboard-dev (when keyboard? (input/keyboard-device))
-        mouse-dev (when mouse-size (input/touchscreen-device (:width mouse-size) (:height mouse-size)))
+        mouse-dev (when mouse (input/mouse-device (long (get mouse :width 1280)) (long (get mouse :height 720))))
         _ (doseq [d (concat [root-dev] mount-devs net-devs (when display [gpu-dev]) (when keyboard? [keyboard-dev]) (when mouse-dev [mouse-dev]) [console-dev])] (device-manager-add mgr d))
         _ (vmm-builder-devices slot mgr)
         vmm (vmm-builder-build slot err)
