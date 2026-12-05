@@ -33,7 +33,8 @@
 (ffi/defcfn display-info-builder-dpi "krun_display_info_builder_dpi" [:pointer :uint32] :void)
 (ffi/defcfn display-info-builder-refresh-rate "krun_display_info_builder_refresh_rate" [:pointer :uint32] :void)
 (ffi/defcfn display-info-builder-physical-size "krun_display_info_builder_physical_size" [:pointer :uint16 :uint16] :void)
-(ffi/defcfn gpu-device-new        "krun_gpu_device_new"        [:uint32 :pointer] :pointer)
+(ffi/defcfn gpu-device-new        "krun_gpu_device_new"        [:uint64 :pointer] :pointer)
+(ffi/defcfn gpu-device-set-display-backend "krun_gpu_device_set_display_backend" [:pointer :pointer] :void)
 (ffi/defcfn gpu-device-shm-size  "krun_gpu_device_shm_size"  [:pointer :size_t] :void)
 (ffi/defcfn gpu-device-destroy    "krun_gpu_device_destroy"    [:pointer] :void)
 
@@ -44,12 +45,11 @@
 ;; KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
 (def ^:private feature-basic-framebuffer 1)
 
-;; virglrenderer flags (libkrun 1.x compat), selected by :virgl-flags.
-;; 128 = NO_VIRGL: expose no VIRGL/VIRGL2 capsets, so the guest uses the pure
-;; 2D dumb-buffer scanout (configure_scanout/alloc_frame/present_frame) that
-;; this backend implements. The reference gui_vm full-virgl set is 835
-;; (USE_EGL|THREAD_SYNC|VENUS|USE_ASYNC_FENCE_CB|RENDER_SERVER).
-(def ^:private virgl-no-virgl 128)
+;; capsets = the virgl capset bitmask passed to krun_gpu_device_new. An empty
+;; mask (0) exposes no VIRGL capsets, so the guest uses the pure 2D dumb-buffer
+;; scanout (configure_scanout/alloc_frame/present_frame) that this backend
+;; implements. A non-empty mask selects a VIRGL renderer instead.
+(def ^:private capsets-no-virgl 0)
 
 ;; KRUN_DISPLAY_FORMAT_* (32bpp UNORM) -> jolt.framebuffer format keyword.
 (def ^:private format-kws
@@ -164,17 +164,16 @@
   "Build a virtio-gpu device backed by these display callbacks. Returns a
   KrunGpuDevice handle to hand to krun_device_manager_add. opts:
     :width  :height   scanout size (default 1280x720)
-    :virgl-flags      virglrenderer flags (default 128 = NO_VIRGL, the pure
+    :capsets          the virgl capset mask (default 0 = no capsets, the pure
                       2D-only dumb-buffer scanout path this backend implements;
-                      the reference gui_vm uses 835 for USE_EGL|VENUS|RENDER_SERVER|
-                      THREAD_SYNC|USE_ASYNC_FENCE_CB)
+                      a non-empty mask selects a VIRGL renderer)
     :sink             (fn [frame]) called on present_frame; must not block long
                       (copy the frame, swap a ratom, write a file)
     :refresh-rate     optional scanout refresh rate (Hz)
     :shm-mib          GPU shared-memory window in MiB (default 64; libkrun's
                       own default of 8192 overflows small VMs)"
-  [{:keys [width height virgl-flags sink refresh-rate shm-mib]
-    :or {width 1280 height 720 virgl-flags virgl-no-virgl shm-mib 64}}]
+  [{:keys [width height capsets sink refresh-rate shm-mib]
+    :or {width 1280 height 720 capsets capsets-no-virgl shm-mib 64}}]
   (when-not sink
     (throw (ex-info "gpu-device needs a :sink fn" {})))
   (let [err (ffi/alloc 8)
@@ -199,9 +198,10 @@
       (when refresh-rate
         (display-info-builder-refresh-rate slot refresh-rate))
       (display-backend-add-display backend-handle info))  ; info consumed here
-    (let [gpu (gpu-device-new virgl-flags backend-handle)]
+    (let [gpu (gpu-device-new capsets err)]
       (when (ffi/null? gpu)
         (throw (ex-info "krun_gpu_device_new failed" {})))
+      (gpu-device-set-display-backend gpu backend-handle)
       ;; libkrun defaults the GPU shm region to 8 GiB, which overflows small
       ;; VMs; the scanout needs ~a few MiB (and virgl a modest window)
       (let [slot (ffi/alloc 8)]
