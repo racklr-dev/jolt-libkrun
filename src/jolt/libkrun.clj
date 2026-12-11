@@ -25,6 +25,26 @@
      ~(mapv (fn [t] (get {:kstr kstr-desc :kbytes kbytes-desc} t t)) argtypes)
      ~rettype ~@opts))
 
+(defn- runner-log-level
+  "krun_init_log's level argument, from JOLT_RUNNER_LOG_LEVEL (off/error/warn/info/
+  debug/trace); warn unless named otherwise. The numbers are upstream's
+  KRUN_LOG_LEVEL_* (include/libkrun.h: OFF 0, ERROR 1, WARN 2, INFO 3, DEBUG 4,
+  TRACE 5), and the call is (target=stderr, level, style=auto, options). libkrun's
+  virtiofs logs one line per queue event at debug, which filled a 947MB boot.log in
+  a few hours on a busy host and made every boot pay for the writes. Debug stays one
+  env var away for diagnosing a boot that will not come up; it is no longer what
+  every boot writes. An unrecognised value falls back to warn rather than failing
+  the boot."
+  []
+  (case (or (System/getenv "JOLT_RUNNER_LOG_LEVEL") "warn")
+    "off"   0
+    "error" 1
+    "warn"  2
+    "info"  3
+    "debug" 4
+    "trace" 5
+    2))
+
 (defn- cstr! [s]
   (let [b (.getBytes s "UTF-8")
         p (ffi/alloc (inc (alength b)))]
@@ -129,7 +149,7 @@
                    with EV_KEY button + EV_REL axes + SYN_REPORT)."
   [{:keys [rootfs cpus memory-mib mounts net-taps exec env cwd init-binary dhcp display keyboard? mouse]}]
   (let [err (ffi/alloc 8)
-        _ (init-log 2 4 0 0 err)  ; stderr, Debug — guest console logs here
+        _ (init-log 2 (runner-log-level) 0 0 err)  ; stderr, JOLT_RUNNER_LOG_LEVEL (default warn)
         slot (ffi/alloc 8)
         _ (ffi/write slot :pointer (vmm-builder-new))
         _ (check-result! "krun_vmm_builder_vcpus" (vmm-builder-vcpus slot (or cpus 2) err))
@@ -186,7 +206,7 @@
     :cpus :memory-mib"
   [{:keys [kernel format initrd cmdline cpus memory-mib]}]
   (let [err (ffi/alloc 8)
-        _ (init-log 2 4 0 0 err)  ; stderr, Debug — guest console logs here
+        _ (init-log 2 (runner-log-level) 0 0 err)  ; stderr, JOLT_RUNNER_LOG_LEVEL (default warn)
         slot (ffi/alloc 8)
         _ (ffi/write slot :pointer (vmm-builder-new))
         _ (check-result! "krun_vmm_builder_vcpus" (vmm-builder-vcpus slot (or cpus 2) err))
